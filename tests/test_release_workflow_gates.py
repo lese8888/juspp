@@ -64,6 +64,16 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         )
         self.assertNotIn("SEND_EMAIL: 'true'", text)
 
+    def test_production_collection_requires_environment_approval(self):
+        text = "\n".join(workflow_lines("game-intel.yml"))
+        self.assertIn("environment:\n      name: youwen-production", text)
+
+    def test_dry_run_requires_environment_approval(self):
+        text = "\n".join(workflow_lines("translation-dry-run.yml"))
+        self.assertIn("environment:\n      name: youwen-dry-run", text)
+        self.assertIn("--allow-real-llm", text)
+        self.assertNotIn("\n  schedule:", text)
+
 
 if __name__ == "__main__":
     unittest.main()

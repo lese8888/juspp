@@ -1,0 +1,125 @@
+name: 游闻生产 Dry Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_real_llm:
+        description: 确认执行真实 LLM Dry Run（默认只验证隔离准备，不调用模型）
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: game-news-production-dry-run
+  cancel-in-progress: false
+
+jobs:
+  dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    environment:
+      name: youwen-dry-run
+    steps:
+      - name: 获取项目代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 配置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: 校验冻结基线
+        run: npm run baseline:check
+
+      - name: 验证 Dry Run 隔离准备
+        run: node --test test/production-dry-run.test.mjs
+
+      - name: 安装真实运行依赖
+        if: inputs.confirm_real_llm == true
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          npm install --no-audit --no-fund
+
+      - name: 恢复 Dry Run 翻译缓存
+        if: inputs.confirm_real_llm == true
+        uses: actions/cache/restore@v4
+        with:
+          path: .shadow-cache
+          key: youwen-production-dry-run-cache-v1-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            youwen-production-dry-run-cache-v1-${{ runner.os }}-
+
+      - name: 执行隔离生产 Dry Run
+        if: inputs.confirm_real_llm == true
+        env:
+          DRY_RUN_OUTPUT: ${{ runner.temp }}/youwen-production-dry-run-${{ github.run_id }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || 'https://api.deepseek.com/v1' }}
+          LLM_MODEL: ${{ vars.LLM_MODEL || 'deepseek-chat' }}
+          LLM_TIMEOUT_SECONDS: '120'
+          LLM_MAX_RETRIES: '3'
+          LLM_CONCURRENCY: '3'
+          LLM_JSON_MODE: '1'
+          LLM_ARTICLE_OUTPUT_TOKENS: '16000'
+          LLM_TEMPERATURE: '0.2'
+          LLM_MAX_COST_CNY_PER_RUN: '20'
+          LLM_HARD_DEADLINE_MINUTES: '60'
+          LLM_PRICE_INPUT_CNY_PER_M: ${{ vars.LLM_PRICE_INPUT_CNY_PER_M || '2.0' }}
+          LLM_PRICE_OUTPUT_CNY_PER_M: ${{ vars.LLM_PRICE_OUTPUT_CNY_PER_M || '8.0' }}
+        run: |
+          node scripts/run-production-dry-run.mjs \
+            --output-dir "$DRY_RUN_OUTPUT" \
+            --translation-engine llm \
+            --allow-real-llm
+
+      - name: 保存 Dry Run 翻译缓存
+        if: always() && inputs.confirm_real_llm == true && hashFiles('.shadow-cache/**') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .shadow-cache
+          key: youwen-production-dry-run-cache-v1-${{ runner.os }}-${{ github.run_id }}
+
+      - name: 确认生产文件未发生变化
+        if: inputs.confirm_real_llm == true
+        run: |
+          git diff --exit-code -- news.json rss.xml .agent-baselines
+
+      - name: 上传 Dry Run 审核包
+        if: always() && inputs.confirm_real_llm == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-dry-run-${{ github.run_id }}
+          path: ${{ runner.temp }}/youwen-production-dry-run-${{ github.run_id }}
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 14
+
+      - name: 写入 Dry Run 摘要
+        if: always() && inputs.confirm_real_llm == true
+        shell: bash
+        run: |
+          report="${{ runner.temp }}/youwen-production-dry-run-${{ github.run_id }}/dry-run-report.json"
+          if [ -f "$report" ]; then
+            node - "$report" >> "$GITHUB_STEP_SUMMARY" <<'NODE'
+          const fs = require('node:fs');
+          const report = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          console.log('## 游闻生产 Dry Run');
+          console.log('');
+          console.log(`- 状态：${report.status}`);
+          console.log(`- 候选文章：${report.candidate?.articleCount ?? 0}`);
+          console.log(`- 新增文章：${report.candidate?.appendedArticleCount ?? 0}`);
+          console.log(`- 生产文件修改：${report.productionFilesModified ? '是' : '否'}`);
+          console.log(`- 提交或发布：${report.committed || report.pagesTriggered ? '是' : '否'}`);
+          console.log(`- 邮件发送：${report.emailSent ? '是' : '否'}`);
+          NODE
+          fi

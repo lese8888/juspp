@@ -53,6 +53,30 @@ class ScraplingCollectorTests(unittest.TestCase):
         self.assertIn(paragraphs[0], metadata["content"])
         self.assertGreater(len(metadata["content"]), 200)
 
+    def test_extract_article_body_removes_comment_and_related_containers(self):
+        paragraphs = [
+            f"这是文章正文第{index}段，包含足够长度以通过正文过滤并保留完整内容，同时确保每个段落都超过最低长度要求。"
+            for index in range(1, 5)
+        ]
+        paragraphs.append(
+            "这段正常正文讨论与文章相关的背景，也提到玩家 comments 对行业报道的影响，不应被误删。"
+        )
+        page = (
+            "<html><body><article><div class='body-text'>"
+            + "".join(f"<section class='text'><p>{paragraph}</p></section>" for paragraph in paragraphs)
+            + "<aside class='object-related'><p>推荐阅读：另一篇不应进入正文的相关文章，包含足够长度的内容。</p></aside>"
+            + "<section class='block comments'><article class='comment'><p>评论：这里同样不应进入新闻正文，包含足够长度的内容。</p></article></section>"
+            + "</div></article></body></html>"
+        ).encode("utf-8")
+        metadata = collector.extract_article_metadata(
+            page,
+            "utf-8",
+            {"正文选择器": "//*[contains(@class, 'body-text')]//p"},
+        )
+        self.assertIn(paragraphs[-1], metadata["content"])
+        self.assertNotIn("推荐阅读", metadata["content"])
+        self.assertNotIn("这里同样不应进入新闻正文", metadata["content"])
+
     def test_extract_json_ld_prefers_article_over_website(self):
         page = """<html><head><script type="application/ld+json">
         {"@graph":[

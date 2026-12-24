@@ -184,32 +184,68 @@ def clean_article_content(value: Any) -> str:
     paragraphs = []
     for paragraph in re.split(r"\n\s*\n", text):
         normalized = re.sub(r"\s+", " ", paragraph).strip()
-        if normalized:
+        if normalized and not is_boilerplate_text(normalized):
             paragraphs.append(normalized)
     return "\n\n".join(paragraphs)
+
+
+NOISE_CONTAINER_PATTERN = re.compile(
+    r"(?:^|[\s_-])("
+    r"comments?|comment-list|related(?:-content|-articles)?|recommend(?:ed|ations?)?|"
+    r"newsletter|subscribe|signup|social-share|share-tools|promo|sponsored|"
+    r"advert(?:isement)?|disqus|most-read|more-articles"
+    r")(?:$|[\s_-])",
+    re.IGNORECASE,
+)
+BOILERPLATE_PATTERNS = (
+    re.compile(r"^(?:subscribe|sign up)\b.*\bnewsletter\b", re.IGNORECASE),
+    re.compile(r"^follow us on\b", re.IGNORECASE),
+    re.compile(r"^all rights reserved\b", re.IGNORECASE),
+    re.compile(r"\baffiliate commission\b", re.IGNORECASE),
+    re.compile(r"^click here to read more\b", re.IGNORECASE),
+)
+
+
+def is_boilerplate_text(value: str) -> bool:
+    """只过滤明确的站点模板语句，不误伤正文中的普通关键词。"""
+
+    return any(pattern.search(value) for pattern in BOILERPLATE_PATTERNS)
+
+
+def is_noise_container(node: lxml_html.HtmlElement) -> bool:
+    """检查段落祖先是否属于评论、推荐、订阅或广告容器。"""
+
+    current: Any = node
+    for _ in range(9):
+        if current is None:
+            return False
+        if local_name(getattr(current, "tag", "")) in {"aside", "nav", "footer"}:
+            return True
+        identifier = " ".join(
+            [
+                str(current.get("id") or ""),
+                str(current.get("class") or ""),
+                str(current.get("data-component") or ""),
+                str(current.get("data-testid") or ""),
+            ]
+        )
+        if NOISE_CONTAINER_PATTERN.search(identifier):
+            return True
+        current = current.getparent()
+    return False
 
 
 def extract_article_body(page: lxml_html.HtmlElement, source: dict[str, Any]) -> str:
     """按来源选择器提取文章正文段落。"""
     selectors = [source.get("正文选择器"), "//article//p", "//main//p"]
-    ignored_fragments = (
-        "subscribe to ",
-        "sign up",
-        "newsletter",
-        "follow us",
-        "all rights reserved",
-        "read more",
-        "related",
-        "comments",
-        "affiliate commission",
-    )
     for selector in [item for item in selectors if item]:
         paragraphs = []
         seen: set[str] = set()
         for node in page.xpath(selector):
+            if is_noise_container(node):
+                continue
             value = clean_text(" ".join(node.xpath(".//text()")))
-            lower = value.lower()
-            if len(value) < 35 or any(fragment in lower for fragment in ignored_fragments):
+            if len(value) < 35 or is_boilerplate_text(value):
                 continue
             if value in seen:
                 continue
